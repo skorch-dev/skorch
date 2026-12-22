@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- When unpickling a whole net object with PyTorch 2.16, default to `weights_only=False` for the PyTorch data part of the net; `load_params` retains its restricted loader by default for security. With PyTorch 2.16, loading a checkpoint saved in the legacy format with `load_params` raises an `UnpicklingError`; if you trust the checkpoint, set `torch_load_kwargs={'weights_only': False}` on the net to load it, then use `save_params` to re-save it in the current format
+
 ### Fixed
 
 - Fix CLI object parsing for string keyword values containing `=`.
