@@ -37,6 +37,7 @@ from skorch.tests.conftest import INFERENCE_METHODS
 from skorch.utils import flatten
 from skorch.utils import to_numpy
 from skorch.utils import is_torch_data_type
+from skorch._version import Version
 
 
 ACCURACY_EXPECTED = 0.65
@@ -3256,6 +3257,23 @@ class TestNeuralNet:
         del call_kwargs['map_location']  # we're not interested in that
         assert call_kwargs == expected_kwargs
 
+    @pytest.mark.parametrize('torch_load_kwargs', [None, {}, {'encoding': 'utf-8'}])
+    def test_torch_load_kwargs_auto_weights_only_false_when_unpickle(
+            self, net_cls, module_cls, monkeypatch, torch_load_kwargs
+    ):
+        # Pickled tensor storages use the legacy PyTorch format, which requires
+        # weights_only=False starting with PyTorch 2.16.
+        net = net_cls(module_cls, torch_load_kwargs=torch_load_kwargs).initialize()
+        expected_kwargs = {'weights_only': False, **(torch_load_kwargs or {})}
+
+        mock_torch_load = Mock(wraps=torch.load)
+        monkeypatch.setattr(torch, "load", mock_torch_load)
+        pickle.loads(pickle.dumps(net))
+
+        call_kwargs = mock_torch_load.call_args_list[0].kwargs
+        del call_kwargs['map_location']  # we're not interested in that
+        assert call_kwargs == expected_kwargs
+
     def test_torch_load_kwargs_forwarded_to_torch_load_unpickle(
             self, net_cls, module_cls, monkeypatch, tmp_path
     ):
@@ -3267,9 +3285,12 @@ class TestNeuralNet:
         net = net_cls(module_cls, torch_load_kwargs=expected_kwargs).initialize()
 
         original_torch_load = torch.load
-        # call original torch.load without extra params to prevent error:
+        # The mocked kwargs are only for checking forwarding. Load the actual
+        # legacy storage data with weights_only=False.
         mock_torch_load = Mock(
-            side_effect=lambda *args, **kwargs: original_torch_load(*args)
+            side_effect=lambda *args, **kwargs: original_torch_load(
+                *args, weights_only=False
+            )
         )
         monkeypatch.setattr(torch, "load", mock_torch_load)
         dumped = pickle.dumps(net)
@@ -3278,6 +3299,54 @@ class TestNeuralNet:
         call_kwargs = mock_torch_load.call_args_list[0].kwargs
         del call_kwargs['map_location']  # we're not interested in that
         assert call_kwargs == expected_kwargs
+
+    def test_unpickle_legacy_torch_save_format(self, net_cls, module_cls, tmp_path):
+        # Older skorch versions from before #1092 used torch.save for CUDA-dependent
+        # attributes. Since these contain full Python objects, loading them requires
+        # weights_only=False since torch 2.16.0. Verify that the backwards-compatible
+        # fallback works.
+        net = net_cls(module_cls).initialize()
+        state = net.__getstate__()
+        cuda_attrs = pickle.loads(state['__cuda_dependent_attributes__'])
+
+        path = tmp_path / 'cuda_attrs.pt'
+        torch.save(cuda_attrs, path)
+        state['__cuda_dependent_attributes__'] = path.read_bytes()
+        with patch.object(net_cls, '__getstate__', return_value=state):
+            dumped = pickle.dumps(net)
+
+        loaded = pickle.loads(dumped)
+        torch.testing.assert_close(net.module_.state_dict(), loaded.module_.state_dict())
+
+    def test_load_params_legacy_format(self, net_cls, module_cls, tmp_path):
+        # PyTorch 2.16 requires weights_only=False to load legacy checkpoints.
+        # Verify that a trusted legacy checkpoint can be converted and loaded
+        # again with the default weights_only=True.
+
+        # TODO remove once torch 2.15.0 and older are no longer supported
+        if Version(torch.__version__) < Version("2.16.0"):
+            pytest.skip(reason="This test requires torch 2.16.0")
+
+        f_params = os.path.join('skorch', 'tests', 'net_cuda_legacy.pt')
+        net = net_cls(module_cls)
+        net.initialize()
+        with pytest.raises(pickle.UnpicklingError, match="not in the zipfile format"):
+            net.load_params(f_params=f_params)  # error bc of weights_only=True
+
+        del net
+
+        net = net_cls(module_cls, torch_load_kwargs={'weights_only': False})
+        net.initialize()
+        net.load_params(f_params=f_params)  # no error bc of weights_only=False
+
+        path_converted = tmp_path / 'converted.pt'
+        net.save_params(f_params=path_converted)
+
+        del net
+
+        # after re-saving, no need for weights_only=False
+        net = net_cls(module_cls).initialize()
+        net.load_params(f_params=path_converted)  # no error
 
     def test_unpickle_no_pytorch_warning(self, net_cls, module_cls, recwarn):
         # See discussion 1090

@@ -15,7 +15,20 @@ possible to store the model using Python's :mod:`pickle`
 function. This saves the whole model, including hyperparameters. This
 is useful when you don't want to initialize your model before loading
 its parameters, or when your :class:`.NeuralNet` is part of an sklearn
-:class:`~sklearn.pipeline.Pipeline`:
+:class:`~sklearn.pipeline.Pipeline`.
+
+.. warning::
+
+    Unpickling can execute arbitrary code. Only load pickled nets from trusted
+    sources. When unpickling an entire net, skorch defaults to
+    ``weights_only=False`` for the embedded PyTorch data because PyTorch 2.16
+    and later require this for the legacy format used by pickled tensor
+    storages. Forcing ``weights_only=True`` through ``torch_load_kwargs`` or
+    ``TORCH_FORCE_WEIGHTS_ONLY_LOAD`` can prevent whole-net unpickling from
+    working.
+
+    For loading model weights, prefer :meth:`~skorch.net.NeuralNet.load_params`
+    with ``use_safetensors=True``. See :ref:`save_load_safetensors`.
 
 .. code:: python
 
@@ -50,8 +63,14 @@ To use it, call the :func:`~skorch.net.NeuralNet.save_params` and
 :func:`~skorch.net.NeuralNet.load_params` method on
 :class:`.NeuralNet`. Under the hood, this saves the ``module``\'s
 ``state_dict``, i.e. only the weights and biases of the ``module``.
-This is more robust to changes in the code but requires you to
-initialize a :class:`.NeuralNet` to load the parameters again:
+This is more robust to changes in the code and requires you to initialize
+a :class:`.NeuralNet` to load the parameters again.
+
+By default, ``load_params`` uses PyTorch's restricted unpickler
+(``weights_only=True``), which reduces the risk of arbitrary code execution
+when loading parameters. Only set ``torch_load_kwargs={'weights_only': False}``
+if you trust the file. The preferred option for securely loading weights is
+``use_safetensors=True``.
 
 .. code:: python
 
@@ -114,15 +133,17 @@ feature can be used to continue training:
     classes it encountered during training in the ``classes_``
     attribute. This attribute will be missing after
     :meth:`~skorch.net.NeuralNet.load_params`. Therefore, if you need
-    it, you should :func:`pickle.dump` the whole net.
+    it, you should :func:`pickle.dump` the whole net and only load it from
+    a trusted source.
 
 Using safetensors
 ^^^^^^^^^^^^^^^^^
 
 skorch also supports storing tensors using the `safetensors
-<https://github.com/huggingface/safetensors/>`_ library. There are a few
-advantages to using ``safetensors``, which is documented on their website, but
-most notably, it is secure as it does not use :mod:`pickle`.
+<https://github.com/huggingface/safetensors/>`_ library. Safetensors is the
+recommended format for loading weights securely, especially when they come
+from an untrusted source. It stores tensor data without using :mod:`pickle`,
+avoiding the risk of arbitrary code execution during unpickling.
 
 To get started, first, install the library in your virtual environment, if it's
 not already installed:
@@ -133,22 +154,20 @@ not already installed:
 
 When using :func:`~skorch.net.NeuralNet.save_params` and
 :func:`~skorch.net.NeuralNet.load_params`, under the hood, :func:`torch.save`
-and :func:`torch.load` are used, which rely on :mod:`pickle` and are thus
-unsafe. If security is a concern (or any of the other advantages of
-``safetensors``), you should save parameters using the `use_safetensors=True`
-option:
+and :func:`torch.load` are used by default. To use Safetensors, pass
+``use_safetensors=True`` when both saving and loading parameters.
 
 .. code:: python
 
     net = NeuralNet(
-        module=MyModule
+        module=MyModule,
         criterion=torch.nn.NLLLoss,
     )
     net.fit(X, y)
     net.save_params(f_params='model.safetensors', use_safetensors=True)
 
     new_net = NeuralNet(
-        module=MyModule
+        module=MyModule,
         criterion=torch.nn.NLLLoss,
     )
     new_net.initialize() # This is important!
@@ -157,8 +176,9 @@ option:
 One disadvantage of using ``safetensors`` is that it can only serialize
 ``state_dict``\s of torch tensors, nothing else. Therefore, it cannot serialize
 components that have other values in the ``state_dict``, e.g. the optimizer. If
-you absolutely need to save the optimizer, you need to fall back on pickle, as
-described in the previous sections.
+you need to save the optimizer as well, save its state separately using
+``save_params(f_optimizer=...)`` and load it using
+``load_params(f_optimizer=...)`` with the default PyTorch format.
 
 Trimming for prediction
 -----------------------

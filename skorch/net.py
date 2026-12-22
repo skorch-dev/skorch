@@ -250,31 +250,26 @@ class NeuralNet(BaseEstimator):
       Implementation note: It is the job of the callbacks to honor this setting.
 
     torch_load_kwargs : dict or None (default=None)
-      Additional arguments that will be passed to torch.load when load pickled
-      parameters.
+      Additional arguments passed to :func:`~torch.load`.
 
-      In particular, this is important to because PyTorch will switch (probably
-      in version 2.6.0) to only allow weights to be loaded for security reasons
-      (i.e weights_only switches from False to True). As a consequence, loading
-      pickled parameters may raise an error after upgrading torch because some
-      types are used that are considered insecure. In skorch, we will also make
-      that switch at the same time. To resolve the error, follow the
-      instructions in the torch error message to designate the offending types
-      as secure. Only do this if you trust the source of the file.
+      When using :meth:`load_params`, skorch defaults to ``weights_only=True``
+      to restrict what types can be loaded. If loading fails because a type is
+      not allowlisted, follow the instructions in the PyTorch error message.
+      Only allowlist types you trust. Passing
+      ``torch_load_kwargs={'weights_only': False}`` enables unrestricted
+      unpickling and should only be used with trusted files.
 
-      If you want to keep loading non-weight types the same way as before,
-      please pass:
+      When unpickling an entire net, skorch defaults to ``weights_only=False``
+      for the embedded PyTorch data. PyTorch uses a legacy serialization format
+      for pickled tensor storages that, starting with PyTorch 2.16, requires
+      ``weights_only=False``. Unpickling the entire net already permits
+      arbitrary code execution, so only unpickle nets from trusted sources.
+      Explicitly setting ``weights_only=True`` can prevent whole-net
+      unpickling from working.
 
-          torch_load_kwargs={'weights_only': False}
-
-      You should be aware that this is considered insecure and should only be
-      used if you trust the source of the file. However, this does not introduce
-      new insecurities, it rather corresponds to the status quo from before
-      torch made the switch.
-
-      Another way to avoid this issue is to pass use_safetensors=True when
-      calling save_params and load_params. This avoid using pickle in favor of
-      the safetensors format, which is secure by design.
+      For securely loading model weights, prefer :meth:`save_params` and
+      :meth:`load_params` with ``use_safetensors=True``, which use a tensor
+      serialization format that avoids pickle altogether.
 
     Attributes
     ----------
@@ -2403,9 +2398,13 @@ class NeuralNet(BaseEstimator):
         # get_map_location will automatically choose the
         # right device in cases where CUDA is not available.
         map_location = get_map_location(state['device'])
-        load_kwargs = {'map_location': map_location}
         state['device'] = self._check_device(state['device'], map_location)
-        torch_load_kwargs = state.get('torch_load_kwargs') or {"weights_only": True}
+        # PyTorch's storage pickler uses the legacy format, which requires
+        # weights_only=False starting with PyTorch 2.16. This is fine because
+        # pickling an entire net already requires trusting the pickle file.
+        torch_load_kwargs = {
+            "weights_only": False, **(state.get('torch_load_kwargs') or {})
+        }
 
         with tempfile.SpooledTemporaryFile() as f:
             unpickler = _TorchLoadUnpickler(
@@ -2420,11 +2419,9 @@ class NeuralNet(BaseEstimator):
             except pickle.UnpicklingError:
                 # This object was saved using skorch from before switching to the
                 # custom unpickler, i.e. with torch.save. Fall back to the old loading
-                # code using torch.load. Unfortunately, this means that the user may
-                # get the FutureWarning about weights_only=False. They need to re-save
-                # the net to get rid of the warning
+                # code using torch.load.
                 f.seek(0)
-                cuda_attrs = torch.load(f, **load_kwargs)
+                cuda_attrs = torch.load(f, map_location=map_location, **torch_load_kwargs)
 
         state.update(cuda_attrs)
         state.pop('__cuda_dependent_attributes__')
@@ -2618,7 +2615,8 @@ class NeuralNet(BaseEstimator):
         To save the whole object, use pickle. This is necessary when
         you need additional learned attributes on the net, e.g. the
         ``classes_`` attribute on
-        :class:`skorch.classifier.NeuralNetClassifier`.
+        :class:`skorch.classifier.NeuralNetClassifier`. Only unpickle files from
+        trusted sources.
 
         ``f_params``, ``f_optimizer``, etc. use PyTorch's
         :func:`~torch.save`.
@@ -2753,10 +2751,12 @@ class NeuralNet(BaseEstimator):
             checkpoint=None,
             use_safetensors=False,
             **kwargs):
-        """Loads the the module's parameters, history, and optimizer,
-        not the whole object.
+        """Safely loads the module's parameters, history, and optimizer.
 
-        To save and load the whole object, use pickle.
+        The net itself is not restored, as that would require pickle.
+
+        To save and load the whole object, use pickle, but only with trusted
+        files since unpickling can execute arbitrary code.
 
         ``f_params``, ``f_optimizer``, etc. uses PyTorch's
         :func:`~torch.load`.
@@ -2785,10 +2785,12 @@ class NeuralNet(BaseEstimator):
 
         use_safetensors : bool (default=False)
           Whether to use the ``safetensors`` library to load the state. By
-          default, PyTorch is used, which in turn uses :mod:`pickle` under the
-          hood. When the state was saved with ``safetensors=True`` when
-          :meth:`skorch.net.NeuralNet.save_params` was called, it should be set
-          to ``True`` here as well.
+          default, PyTorch is used, with ``weights_only=True`` unless overridden
+          via ``torch_load_kwargs``. Safetensors is preferred for loading
+          weights securely because it avoids :mod:`pickle` completely. If the
+          state was saved with ``use_safetensors=True`` in
+          :meth:`skorch.net.NeuralNet.save_params`, set it to ``True`` here as
+          well.
 
         Examples
         --------

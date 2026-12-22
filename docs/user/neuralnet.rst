@@ -407,13 +407,17 @@ scikit-learn models), this is possible with skorch nets. This saves
 the whole net including hyperparameters etc. The advantage is that you
 can restore everything to exactly the state it was before. The
 disadvantage is it's easier for code changes to break your old saves.
+Unpickling can execute arbitrary code, so only load pickled nets from trusted
+sources.
 
 Additionally, it is possible to save and load specific attributes of
 the net, such as the ``module``, ``optimizer``, or ``history``, by
 calling :func:`~skorch.net.NeuralNet.save_params` and
 :func:`~skorch.net.NeuralNet.load_params`. This is useful if you're
 only interested in saving a particular part of your model, and is more
-robust to library version changes.
+robust to library version changes. ``load_params`` defaults to PyTorch's
+restricted unpickler (``weights_only=True``). To load model weights securely,
+prefer ``use_safetensors=True``, which avoids pickle altogether.
 
 Finally, it is also possible to use callbacks to save and load models,
 e.g. :class:`.Checkpoint`. Those should be used if you need to have
